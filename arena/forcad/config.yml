@@ -1,0 +1,56 @@
+game:
+  mode: classic
+  round_time: 30
+  start_time: 2020-01-01 00:00:00
+  timezone: Europe/Moscow
+
+  default_score: 2500
+  flag_lifetime: 5
+  game_hardness: 10.0
+  inflation: true
+  volga_attacks_mode: false
+  checkers_path: /checkers/
+  env_path: /usr/local/bin/
+
+tasks:
+  - name: DNK_news
+    checker: dnk_news/checker.py
+    checker_timeout: 10
+    checker_type: hackerdom_pfr
+    gets: 1
+    puts: 1
+    places: 1
+
+  - name: SMP
+    checker: smp/checker.py
+    checker_timeout: 10
+    checker_type: hackerdom_pfr
+    gets: 1
+    puts: 1
+    places: 1
+
+  - name: DNK_blackLine
+    checker: dnk_blackline/checker.py
+    checker_timeout: 10
+    checker_type: hackerdom_pfr
+    gets: 1
+    puts: 1
+    places: 1
+
+  - name: DNK_web
+    checker: dnk_web/checker.py
+    checker_timeout: 10
+    checker_type: hackerdom_pfr
+    gets: 1
+    puts: 1
+    places: 1
+
+teams:
+  - name: OurTeam
+    ip: 10.60.1.10
+    token: team1-token
+    highlighted: true
+
+  - name: EnemyTeam
+    ip: 10.60.2.10
+    token: team2-token
