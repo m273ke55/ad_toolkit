@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.py[cod]
+pcaps/*.pcap
+pcaps/*.pcapng
+.DS_Store
+Thumbs.db

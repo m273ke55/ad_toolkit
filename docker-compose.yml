@@ -1,0 +1,28 @@
+services:
+  farm:
+    build:
+      context: ./farm
+      dockerfile: Dockerfile
+    container_name: ad_farm
+    env_file:
+      - .env
+    volumes:
+      - ./sploits:/sploits
+    ports:
+      - "127.0.0.1:18888:8888"
+    restart: unless-stopped
+
+  tulip:
+    build:
+      context: ./tulip
+      dockerfile: Dockerfile
+    container_name: ad_tulip
+    env_file:
+      - .env
+    environment:
+      PCAP_PATH: /pcaps/traffic.pcap
+    volumes:
+      - ./pcaps:/pcaps:ro
+    ports:
+      - "127.0.0.1:13337:3337"
+    restart: unless-stopped
