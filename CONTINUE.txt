@@ -1,0 +1,73 @@
+=== ИНСТРУКЦИЯ ДЛЯ ПРОДОЛЖЕНИЯ НА ДРУГОМ КОМПЬЮТЕРЕ ===
+
+1. ПОДГОТОВКА И ЗАПУСК ТРЕНИРОВОЧНОГО СТЕНДА
+------------------------------------------------------------
+Требования: Git + Docker (Docker Desktop на Windows или Docker Engine на Linux).
+
+  git clone git@github.com:m273ke55/ad_toolkit.git
+  cd ad_toolkit/arena
+  docker compose up -d --build
+
+(Первый билд займёт ~3-5 минут из-за компиляции Rust/Go/React; повторные запуски мгновенные.)
+
+2. ОСНОВНЫЕ АДРЕСА ПОСЛЕ ЗАПУСКА ARENA
+------------------------------------------------------------
+- Скорборд + жюри (ForcAD API):  http://127.0.0.1:18080/
+  * Сдача флагов (ForcAD):       PUT http://127.0.0.1:18080/flags
+                                 Header: X-Team-Token: team1-token
+                                 Body:   ["SibCTF{...}"]
+  * Attack data (flag_id):       GET http://127.0.0.1:18080/api/client/attack_data/
+  * TCP submitter:               127.0.0.1:31337
+- Сплойт-фарма:                  http://127.0.0.1:18888/
+- Tulip Lite (анализ PCAP):      http://127.0.0.1:13337/
+
+Наши сервисы (Team 1, IP в game_net: 10.60.1.10):
+- DNK_news:                      http://127.0.0.1:13000/  (внутри сети :3000)
+- DNK_web (front / back):        http://127.0.0.1:15000/  и :15001 (внутри :5000/:5001)
+- SMP (Space Pigeon Mail):       http://127.0.0.1:17000/  (внутри сети :7000)
+- DNK_blackLine (back / front):  http://127.0.0.1:18180/  и :18181 (внутри :8080/:8081)
+
+Вражеские сервисы (Team 2, IP в game_net: 10.60.2.10):
+- С хоста: :23000, :25000/:25001, :27000, :28080/:28081
+- Для сплойтов в фарме: 10.60.2.10:<оригинальный порт 3000/5000/5001/7000/8080/8081>
+
+3. НА ЧЁМ ОСТАНОВИЛИСЬ
+------------------------------------------------------------
+- Развёрнуты все 4 реальных сервиса на 2 изолированные команды + ForcAD-жюри и борда.
+- Бот врага (ad_enemy_bot, 10.60.2.20) атакует наш SMP через GET /api/messages?message_id=%25.
+- В фарму уже добавлен replay-сплойт: arena/sploits/smp_replay.py (выносит флаги с Team 2).
+- На шлюзе Team 1 включён L7 Nginx WAF: arena/waf/smp.conf уже блокирует атаку врага (403),
+  не ломая SLA чекера.
+- Поднят Tulip Lite (http://127.0.0.1:13337/) с тегами FLAG_OUT / FLAG_IN / WAF_BLOCK / EXTERNAL
+  и кнопкой Copy as Python Replay.
+
+4. ЧТО ДЕЛАТЬ ДАЛЬШЕ (ПЛАН ТРЕНИРОВКИ)
+------------------------------------------------------------
+A) Настоящий патч SMP в коде (вместо WAF):
+   - Открыть arena/services/SMP/src/api/messages.rs, заменить `WHERE id LIKE ?` на `WHERE id = ?`.
+   - В arena/docker-compose.yml задать t1-smp отдельное имя образа (например, dnk-smp-t1:local),
+     чтобы не пропатчить случайно вражеский t2-smp.
+   - Пересобрать только наш контейнер: docker compose up -d --build t1-smp
+
+B) Аудит, сплойты и патчи для оставшихся 3 сервисов:
+   - DNK_news      (arena/services/DNK_news/src/service/)
+   - DNK_blackLine (arena/services/DNK_blackLine/backend/)
+   - DNK_web       (arena/services/DNK_web/backend/)
+   Для каждой найденной уязвимости:
+   1. Написать сплойт в arena/sploits/<service>_sploit.py (принимает IP в sys.argv[1],
+      печатает флаги в stdout) — проверить принятие на http://127.0.0.1:18888/.
+   2. Закрыть вектор временным правилом в arena/waf/<service>.conf и применить без даунтайма:
+      docker exec ad_t1_gateway nginx -t && docker exec ad_t1_gateway nginx -s reload
+   3. Написать нормальный фикс в коде сервиса Team 1 и убедиться, что SLA остался UP.
+
+C) Полезные команды при работе со стендом:
+   - Логи WAF в реальном времени:   docker logs -f ad_t1_gateway
+   - Проверка статуса контейнеров:  docker compose ps
+   - Остановка стенда:              docker compose down
+
+5. ИСПОЛЬЗОВАНИЕ НА РЕАЛЬНОМ СОРЕВНОВАНИИ (КОРЕНЬ РЕПОЗИТОРИЯ)
+------------------------------------------------------------
+  cd ad_toolkit
+  cp .env.example .env
+  # Заполнить JURY_URL, TEAM_TOKEN, TARGETS, FLAG_REGEX, JURY_IP, SERVICES_MAP
+  docker compose up -d --build
