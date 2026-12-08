@@ -1,28 +1,144 @@
 services:
+  # ============================================================================
+  # REAL DESTRUCTIVEFARM (http://127.0.0.1:18888/)
+  # ============================================================================
   farm:
     build:
       context: ./farm
       dockerfile: Dockerfile
+    image: ad-destructivefarm:local
     container_name: ad_farm
-    env_file:
-      - .env
+    environment:
+      FARM_PROTOCOL: ${FARM_PROTOCOL:-ructf_http}
+      FARM_SYSTEM_URL: ${FARM_SYSTEM_URL:-http://10.10.0.1/flags}
+      FARM_SYSTEM_HOST: ${FARM_SYSTEM_HOST:-10.10.0.1}
+      FARM_SYSTEM_PORT: ${FARM_SYSTEM_PORT:-31337}
+      FARM_TEAM_TOKEN: ${FARM_TEAM_TOKEN:-CHANGE_ME}
+      FARM_TEAMS: ${FARM_TEAMS:-Team1=10.60.1.1}
+      FARM_FLAG_FORMAT: ${FARM_FLAG_FORMAT:-[A-Z0-9]{31}=}
+      FARM_PASSWORD: ${FARM_PASSWORD:-1234}
     volumes:
-      - ./sploits:/sploits
+      - farm_data:/app/server/data
     ports:
-      - "127.0.0.1:18888:8888"
+      - "127.0.0.1:18888:5000"
     restart: unless-stopped
 
-  tulip:
-    build:
-      context: ./tulip
-      dockerfile: Dockerfile
-    container_name: ad_tulip
-    env_file:
-      - .env
+  # ============================================================================
+  # REAL TULIP (TimescaleDB + API + React UI on http://127.0.0.1:13337/ + Go Assembler)
+  # ============================================================================
+  tulip-timescale:
+    build: ./tulip/services/timescale
+    image: tulip-timescale:latest
+    container_name: ad_tulip_timescale
+    shm_size: "1g"
     environment:
-      PCAP_PATH: /pcaps/traffic.pcap
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_USER: tulip
+      POSTGRES_DB: tulip
     volumes:
-      - ./pcaps:/pcaps:ro
-    ports:
-      - "127.0.0.1:13337:3337"
+      - tulip_timescale_data:/var/lib/postgresql/data
+      - ./tulip/services/schema/system.sql:/docker-entrypoint-initdb.d/100_system.sql:ro
+      - ./tulip/services/schema/functions.sql:/docker-entrypoint-initdb.d/101_functions.sql:ro
+      - ./tulip/services/schema/schema.sql:/docker-entrypoint-initdb.d/102_schema.sql:ro
+    networks:
+      - tulip_internal
     restart: unless-stopped
+
+  tulip-api:
+    build:
+      context: ./tulip/services/api
+      dockerfile: Dockerfile-api
+    image: tulip-api:latest
+    container_name: ad_tulip_api
+    depends_on:
+      - tulip-timescale
+    volumes:
+      - ./pcaps:/traffic:ro
+    environment:
+      TIMESCALE: postgres://tulip@tulip-timescale:5432/tulip
+      TULIP_TRAFFIC_DIR: /traffic
+      FLAG_REGEX: ${FLAG_REGEX:-[A-Z0-9]{31}=}
+      TICK_START: ${TICK_START:-2026-12-09T10:00:00+03:00}
+      TICK_LENGTH: ${TICK_LENGTH:-120000}
+      VM_IP: ${VM_IP:-10.60.1.1}
+      SERVICES_MAP: ${SERVICES_MAP:-10.60.1.1:3000=Service1}
+    networks:
+      - tulip_internal
+    restart: unless-stopped
+
+  tulip-frontend:
+    build:
+      context: ./tulip/frontend
+      dockerfile: Dockerfile-frontend
+    image: tulip-frontend:latest
+    container_name: ad_tulip_frontend
+    depends_on:
+      - tulip-timescale
+      - tulip-api
+    environment:
+      API_SERVER_ENDPOINT: http://tulip-api:5000/
+    ports:
+      - "127.0.0.1:13337:3000"
+    networks:
+      - tulip_internal
+    restart: unless-stopped
+
+  tulip-assembler:
+    build:
+      context: ./tulip/services/go-importer
+      dockerfile: Dockerfile-assembler
+    image: tulip-assembler:latest
+    container_name: ad_tulip_assembler
+    depends_on:
+      - tulip-timescale
+    volumes:
+      - ./pcaps:/traffic:ro
+    command: "./assembler -http-session-tracking -skipchecksum -disable-converters -dir /traffic"
+    environment:
+      TIMESCALE: postgres://tulip@tulip-timescale:5432/tulip
+      FLAG_REGEX: ${FLAG_REGEX:-[A-Z0-9]{31}=}
+      TICK_START: ${TICK_START:-2026-12-09T10:00:00+03:00}
+      TICK_LENGTH: ${TICK_LENGTH:-120000}
+      FLAG_LIFETIME: ${FLAG_LIFETIME:-5}
+      PCAP_OVER_IP: ${PCAP_OVER_IP:-}
+    networks:
+      - tulip_internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # ============================================================================
+  # OPTIONAL: REAL MODSECURITY v3 + NGINX WAF (--profile waf)
+  # ============================================================================
+  waf:
+    profiles: ["waf"]
+    build:
+      context: ./waf
+      dockerfile: Dockerfile
+    image: ad-modsec-waf:local
+    container_name: ad_waf
+    environment:
+      WAF_MODE: custom
+      MODSEC_ENABLED: ${MODSEC_ENABLED:-on}
+      WAF_LISTEN_PORT: ${WAF_LISTEN_PORT:-8080}
+      WAF_UPSTREAM: ${WAF_UPSTREAM:-127.0.0.1:18080}
+      ENABLE_PCAP: ${ENABLE_PCAP:-1}
+      PCAP_ROTATE_SEC: ${PCAP_ROTATE_SEC:-30}
+      PCAP_FILTER: ${PCAP_FILTER:-tcp}
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ./pcaps:/pcaps
+      - ./waf/rules:/etc/nginx/waf/rules:ro
+    ports:
+      - "${WAF_LISTEN_PORT:-8080}:${WAF_LISTEN_PORT:-8080}"
+    restart: unless-stopped
+
+volumes:
+  farm_data:
+  tulip_timescale_data:
+
+networks:
+  tulip_internal:
+    driver: bridge

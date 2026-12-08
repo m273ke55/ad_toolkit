@@ -3,11 +3,11 @@ import re
 import time
 import requests
 
-JURY_FLAGS_URL = os.environ.get("JURY_FLAGS_URL", "http://10.60.0.10:8080/flags")
+JURY_FLAGS_URL = os.environ.get("JURY_FLAGS_URL", "http://10.60.0.10/flags")
 TEAM_TOKEN = os.environ.get("TEAM_TOKEN", "team2-token")
 TARGET = os.environ.get("TARGET", "10.60.1.10")
 INTERVAL = int(os.environ.get("INTERVAL", "30"))
-FLAG_RE = re.compile(r"SibCTF\{[A-Za-z0-9_=-]+\}")
+FLAG_RE = re.compile(os.environ.get("FLAG_REGEX", r"[A-Z0-9]{31}="))
 
 
 def attack_smp():
@@ -22,12 +22,14 @@ def attack_smp():
                 timeout=6,
             )
             print(f"[enemy-bot] SMP found={len(flags)} submit={resp.status_code} {resp.text[:160]}", flush=True)
+        else:
+            print(f"[enemy-bot] SMP status={r.status_code} found=0", flush=True)
     except Exception as e:
         print(f"[enemy-bot] SMP err: {e}", flush=True)
 
 
 if __name__ == "__main__":
-    time.sleep(3)
+    time.sleep(5)
     while True:
         attack_smp()
         time.sleep(INTERVAL)

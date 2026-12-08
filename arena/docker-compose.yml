@@ -1,15 +1,41 @@
+x-forcad-db-env: &forcad-db-env
+  - ./forcad/docker_config/postgres_environment.env
+  - ./forcad/docker_config/redis_environment.env
+  - ./forcad/docker_config/rabbitmq_environment.env
+
+x-forcad-service: &forcad-service
+  build:
+    context: ./forcad
+    dockerfile: ./docker_config/services/Dockerfile.fast
+  env_file: *forcad-db-env
+  networks:
+    - forcad_internal
+  restart: on-failure
+
+x-forcad-celery: &forcad-celery
+  build:
+    context: ./forcad
+    dockerfile: ./docker_config/celery/Dockerfile.fast
+  volumes:
+    - ./forcad/checkers:/checkers:ro
+  env_file: *forcad-db-env
+  restart: on-failure
+
 services:
   # ============================================================================
-  # TEAM 1 (OUR VULNBOX - 10.60.1.10)
+  # TEAM 1 (OUR VULNBOX - 10.60.1.10) — REAL MODSECURITY v3 WAF + ROTATING PCAP
   # ============================================================================
   t1-gateway:
-    image: dnk-gateway:local
+    image: ad-modsec-waf:local
     build:
-      context: ./gateway
+      context: ../waf
       dockerfile: Dockerfile
     container_name: ad_t1_gateway
     environment:
+      WAF_MODE: arena
+      MODSEC_ENABLED: "on"
       ENABLE_PCAP: "1"
+      PCAP_ROTATE_SEC: "30"
       NEWS_HOST: t1-news
       WEB_FRONT_HOST: t1-web-front
       WEB_BACK_HOST: t1-web-back
@@ -21,7 +47,7 @@ services:
       - NET_RAW
     volumes:
       - ./pcaps:/pcaps
-      - ./waf:/etc/nginx/waf:ro
+      - ../waf/rules:/etc/nginx/waf/rules:ro
     ports:
       - "127.0.0.1:13000:3000"
       - "127.0.0.1:15000:5000"
@@ -41,7 +67,7 @@ services:
     restart: unless-stopped
 
   t1-news:
-    image: dnk-news:local
+    image: dnk-news-t1:local
     build:
       context: ./services/DNK_news/src
       dockerfile: Dockerfile
@@ -58,7 +84,7 @@ services:
     restart: unless-stopped
 
   t1-smp:
-    image: dnk-smp:local
+    image: dnk-smp-t1:local
     build:
       context: ./services/SMP
       dockerfile: Dockerfile
@@ -93,7 +119,7 @@ services:
     restart: unless-stopped
 
   t1-bl-app:
-    image: dnk-blackline-app:local
+    image: dnk-blackline-app-t1:local
     build:
       context: ./services/DNK_blackLine/backend
       dockerfile: Dockerfile
@@ -160,7 +186,7 @@ services:
     restart: unless-stopped
 
   t1-web-back:
-    image: dnk-web-backend:local
+    image: dnk-web-backend-t1:local
     build:
       context: ./services/DNK_web/backend
       dockerfile: Dockerfile
@@ -201,15 +227,17 @@ services:
     restart: unless-stopped
 
   # ============================================================================
-  # TEAM 2 (ENEMY VULNBOX - 10.60.2.10)
+  # TEAM 2 (ENEMY VULNBOX - 10.60.2.10) — UNPROTECTED TARGET
   # ============================================================================
   t2-gateway:
-    image: dnk-gateway:local
+    image: ad-modsec-waf:local
     build:
-      context: ./gateway
+      context: ../waf
       dockerfile: Dockerfile
     container_name: ad_t2_gateway
     environment:
+      WAF_MODE: arena
+      MODSEC_ENABLED: "off"
       ENABLE_PCAP: "0"
       NEWS_HOST: t2-news
       WEB_FRONT_HOST: t2-web-front
@@ -396,50 +424,257 @@ services:
     restart: unless-stopped
 
   # ============================================================================
-  # JURY / CHECKERS / SCOREBOARD (10.60.0.10)
+  # REAL FORCAD JURY & SCOREBOARD (http://127.0.0.1:18080/ | game_net 10.60.0.10)
   # ============================================================================
-  jury:
-    image: dnk-jury:local
+  forcad-postgres:
+    image: postgres:13.4-alpine
+    container_name: ad_forcad_postgres
+    volumes:
+      - forcad_pg_data:/var/lib/postgresql/data
+    env_file:
+      - ./forcad/docker_config/postgres_environment.env
+    command: "postgres --max-connections=200"
+    networks:
+      - forcad_internal
+    restart: on-failure
+
+  forcad-redis:
+    image: redis:6.2.5-alpine
+    container_name: ad_forcad_redis
+    command: ["sh", "-c", "redis-server --requirepass $$REDIS_PASSWORD"]
+    env_file:
+      - ./forcad/docker_config/redis_environment.env
+    networks:
+      - forcad_internal
+    restart: on-failure
+
+  forcad-rabbitmq:
+    image: rabbitmq:3.9.7-management-alpine
+    container_name: ad_forcad_rabbitmq
+    hostname: forcad-rabbitmq
+    env_file:
+      - ./forcad/docker_config/rabbitmq_environment.env
+    networks:
+      - forcad_internal
+    restart: on-failure
+
+  forcad-initializer:
     build:
-      context: ./jury
-      dockerfile: Dockerfile
-    container_name: ad_jury
+      context: ./forcad
+      dockerfile: ./docker_config/initializer/Dockerfile.fast
+    container_name: ad_forcad_initializer
+    env_file: *forcad-db-env
+    volumes:
+      - ./forcad/config.yml:/config.yml:ro
     environment:
-      TICK_SECONDS: "45"
-    ports:
-      - "127.0.0.1:18080:8080"
-      - "127.0.0.1:31337:31337"
+      CONFIG_PATH: /config.yml
     depends_on:
+      - forcad-postgres
+      - forcad-redis
+      - forcad-rabbitmq
+    networks:
+      - forcad_internal
+    restart: on-failure
+
+  forcad-celery:
+    <<: *forcad-celery
+    container_name: ad_forcad_celery
+    environment:
+      SERVICE: worker
+    depends_on:
+      - forcad-initializer
       - t1-gateway
       - t2-gateway
     networks:
+      forcad_internal:
+      game_net:
+        ipv4_address: 10.60.0.11
+
+  flower:
+    <<: *forcad-celery
+    container_name: ad_forcad_flower
+    environment:
+      SERVICE: flower
+    env_file:
+      - ./forcad/docker_config/services/admin.env
+      - ./forcad/docker_config/postgres_environment.env
+      - ./forcad/docker_config/redis_environment.env
+      - ./forcad/docker_config/rabbitmq_environment.env
+    depends_on:
+      - forcad-initializer
+    networks:
+      - forcad_internal
+
+  forcad-ticker:
+    <<: *forcad-service
+    container_name: ad_forcad_ticker
+    environment:
+      SERVICE: ticker
+    depends_on:
+      - forcad-initializer
+
+  client-api:
+    <<: *forcad-service
+    container_name: ad_forcad_client_api
+    environment:
+      SERVICE: api
+    depends_on:
+      - forcad-initializer
+
+  admin-api:
+    <<: *forcad-service
+    container_name: ad_forcad_admin_api
+    environment:
+      SERVICE: admin
+    env_file:
+      - ./forcad/docker_config/services/admin.env
+      - ./forcad/docker_config/postgres_environment.env
+      - ./forcad/docker_config/redis_environment.env
+      - ./forcad/docker_config/rabbitmq_environment.env
+    depends_on:
+      - forcad-initializer
+
+  events:
+    <<: *forcad-service
+    container_name: ad_forcad_events
+    environment:
+      SERVICE: events
+    depends_on:
+      - forcad-initializer
+
+  http-receiver:
+    <<: *forcad-service
+    container_name: ad_forcad_http_receiver
+    environment:
+      SERVICE: http_receiver
+    depends_on:
+      - forcad-initializer
+
+  forcad-nginx:
+    build:
+      context: ./forcad
+      dockerfile: ./docker_config/nginx/Dockerfile
+      args:
+        DNS_RESOLVER: 127.0.0.11
+    container_name: ad_forcad_nginx
+    ports:
+      - "127.0.0.1:18080:80"
+    depends_on:
+      - flower
+      - client-api
+      - admin-api
+      - events
+      - http-receiver
+    networks:
+      forcad_internal:
       game_net:
         ipv4_address: 10.60.0.10
-    restart: unless-stopped
+    restart: on-failure
 
   # ============================================================================
-  # SPLOIT FARM (10.60.0.20)
+  # REAL DESTRUCTIVEFARM (http://127.0.0.1:18888/ | game_net 10.60.0.20)
   # ============================================================================
   farm:
-    image: dnk-farm:local
+    image: ad-destructivefarm:local
     build:
-      context: ./farm
+      context: ../farm
       dockerfile: Dockerfile
     container_name: ad_farm
     environment:
-      JURY_URL: http://10.60.0.10:8080/submit
-      TEAM_TOKEN: team1-token
-      TARGETS: "10.60.2.10"
-      FARM_INTERVAL: "30"
-    volumes:
-      - ./sploits:/sploits
+      FARM_PROTOCOL: ructf_http
+      FARM_SYSTEM_URL: http://10.60.0.10/flags
+      FARM_TEAM_TOKEN: team1-token
+      FARM_TEAMS: EnemyTeam=10.60.2.10
+      FARM_FLAG_FORMAT: "[A-Z0-9]{31}="
+      FARM_PASSWORD: "1234"
     ports:
-      - "127.0.0.1:18888:8888"
+      - "127.0.0.1:18888:5000"
     depends_on:
-      - jury
+      - forcad-nginx
     networks:
       game_net:
         ipv4_address: 10.60.0.20
+    restart: unless-stopped
+
+  # ============================================================================
+  # REAL TULIP (http://127.0.0.1:13337/ | reads rotating PCAPs from ./pcaps)
+  # ============================================================================
+  tulip-timescale:
+    build: ../tulip/services/timescale
+    image: tulip-timescale:latest
+    container_name: ad_tulip_timescale
+    shm_size: "1g"
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_USER: tulip
+      POSTGRES_DB: tulip
+    volumes:
+      - tulip_timescale_data:/var/lib/postgresql/data
+      - ../tulip/services/schema/system.sql:/docker-entrypoint-initdb.d/100_system.sql:ro
+      - ../tulip/services/schema/functions.sql:/docker-entrypoint-initdb.d/101_functions.sql:ro
+      - ../tulip/services/schema/schema.sql:/docker-entrypoint-initdb.d/102_schema.sql:ro
+    networks:
+      - tulip_internal
+    restart: unless-stopped
+
+  tulip-api:
+    build:
+      context: ../tulip/services/api
+      dockerfile: Dockerfile-api
+    image: tulip-api:latest
+    container_name: ad_tulip_api
+    depends_on:
+      - tulip-timescale
+    volumes:
+      - ./pcaps:/traffic:ro
+    environment:
+      TIMESCALE: postgres://tulip@tulip-timescale:5432/tulip
+      TULIP_TRAFFIC_DIR: /traffic
+      FLAG_REGEX: "[A-Z0-9]{31}="
+      TICK_START: "2026-12-08T00:00:00+03:00"
+      TICK_LENGTH: "30000"
+      VM_IP: 10.60.1.10
+      SERVICES_MAP: "10.60.1.10:3000=DNK_news,10.60.1.10:5000=DNK_web_front,10.60.1.10:5001=DNK_web_back,10.60.1.10:7000=SMP,10.60.1.10:8080=DNK_blackLine_api,10.60.1.10:8081=DNK_blackLine_web"
+    networks:
+      - tulip_internal
+    restart: unless-stopped
+
+  tulip-frontend:
+    build:
+      context: ../tulip/frontend
+      dockerfile: Dockerfile-frontend
+    image: tulip-frontend:latest
+    container_name: ad_tulip_frontend
+    depends_on:
+      - tulip-timescale
+      - tulip-api
+    environment:
+      API_SERVER_ENDPOINT: http://tulip-api:5000/
+    ports:
+      - "127.0.0.1:13337:3000"
+    networks:
+      - tulip_internal
+    restart: unless-stopped
+
+  tulip-assembler:
+    build:
+      context: ../tulip/services/go-importer
+      dockerfile: Dockerfile-assembler
+    image: tulip-assembler:latest
+    container_name: ad_tulip_assembler
+    depends_on:
+      - tulip-timescale
+    volumes:
+      - ./pcaps:/traffic:ro
+    command: "./assembler -http-session-tracking -skipchecksum -disable-converters -dir /traffic"
+    environment:
+      TIMESCALE: postgres://tulip@tulip-timescale:5432/tulip
+      FLAG_REGEX: "[A-Z0-9]{31}="
+      TICK_START: "2026-12-08T00:00:00+03:00"
+      TICK_LENGTH: "30000"
+      FLAG_LIFETIME: "5"
+    networks:
+      - tulip_internal
     restart: unless-stopped
 
   # ============================================================================
@@ -452,40 +687,17 @@ services:
       dockerfile: Dockerfile
     container_name: ad_enemy_bot
     environment:
-      JURY_FLAGS_URL: http://10.60.0.10:8080/flags
+      JURY_FLAGS_URL: http://10.60.0.10/flags
       TEAM_TOKEN: team2-token
       TARGET: 10.60.1.10
       INTERVAL: "30"
+      FLAG_REGEX: "[A-Z0-9]{31}="
     depends_on:
-      - jury
+      - forcad-nginx
       - t1-gateway
     networks:
       game_net:
         ipv4_address: 10.60.2.20
-    restart: unless-stopped
-
-  # ============================================================================
-  # TULIP LITE — REAL-TIME PCAP TRAFFIC ANALYZER (10.60.0.30)
-  # ============================================================================
-  tulip:
-    image: dnk-tulip:local
-    build:
-      context: ./tulip
-      dockerfile: Dockerfile
-    container_name: ad_tulip
-    environment:
-      PCAP_PATH: /pcaps/team1.pcap
-      JURY_IP: 10.60.0.10
-      OUR_IP: 10.60.1.10
-    volumes:
-      - ./pcaps:/pcaps:ro
-    ports:
-      - "127.0.0.1:13337:3337"
-    depends_on:
-      - t1-gateway
-    networks:
-      game_net:
-        ipv4_address: 10.60.0.30
     restart: unless-stopped
 
 volumes:
@@ -501,6 +713,8 @@ volumes:
   t2_bl_logs:
   t2_web_pg:
   t2_web_minio:
+  forcad_pg_data:
+  tulip_timescale_data:
 
 networks:
   game_net:
@@ -511,4 +725,8 @@ networks:
   t1_internal:
     driver: bridge
   t2_internal:
+    driver: bridge
+  forcad_internal:
+    driver: bridge
+  tulip_internal:
     driver: bridge

@@ -1,9 +1,16 @@
-FROM nginx:1.27-alpine
+FROM owasp/modsecurity-crs:nginx-alpine
 
-RUN apk add --no-cache tcpdump bash && mkdir -p /etc/nginx/waf
+USER root
 
-COPY nginx.conf /etc/nginx/nginx.conf
-COPY entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN apk add --no-cache tcpdump iproute2 gettext bash
 
-ENTRYPOINT ["/entrypoint.sh"]
+COPY move_pcap.sh /usr/local/bin/move_pcap.sh
+COPY entrypoint.sh /usr/local/bin/waf-entrypoint.sh
+COPY modsec/main.conf /etc/nginx/modsec/main.conf
+COPY nginx.arena.conf.template /etc/nginx/nginx.arena.conf.template
+COPY nginx.custom.conf.template /etc/nginx/nginx.custom.conf.template
+
+RUN chmod +x /usr/local/bin/move_pcap.sh /usr/local/bin/waf-entrypoint.sh \
+    && mkdir -p /etc/nginx/waf/rules /pcaps/.tmp /var/log/nginx
+
+ENTRYPOINT ["/usr/local/bin/waf-entrypoint.sh"]

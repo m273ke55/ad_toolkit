@@ -1,17 +1,18 @@
-# DNK / SibCTF Real-Services A/D Arena
+# A/D Practice Arena (ForcAD + Tulip + ModSecurity + DestructiveFarm)
 
-Полноценный локальный A/D-стенд с 4 реальными сервисами соревнования, двумя изолированными командами (`10.60.1.10` и `10.60.2.10`), жюри с чекерами, скорбордом, перехватом PCAP и сплойт-фармой.
+Локальный тренировочный стенд на реальных боевых инструментах с 4 сервисами (`DNK_news`, `DNK_web`, `SMP`, `DNK_blackLine`).
 
-## Топология и адреса
+## Топология (`game_net` 10.60.0.0/16)
 
-| Компонент | IP в `game_net` | Доступ с хоста (`127.0.0.1`) |
+| Компонент | IP в `game_net` | Адрес на хосте |
 | :--- | :--- | :--- |
-| **Скорборд / Жюри** | `10.60.0.10` | `http://127.0.0.1:18080/` (HTTP submit `POST /submit`, TCP `:31337`) |
-| **Сплойт-фарма** | `10.60.0.20` | `http://127.0.0.1:18888/` (скрипты из `ad_arena/sploits/*.py`) |
-| **Team 1 (Наш vulnbox)** | `10.60.1.10` | `:13000` (`DNK_news`), `:15000/:15001` (`DNK_web`), `:17000` (`SMP`), `:18180/:18181` (`DNK_blackLine`) |
-| **Team 2 (Вражеский vulnbox)** | `10.60.2.10` | `:23000`, `:25000/:25001`, `:27000`, `:28080/:28081` |
+| **ForcAD (Scoreboard / API / Flags)** | `10.60.0.10` | `http://127.0.0.1:18080/` (`PUT /flags`, `admin`/`admin`) |
+| **ForcAD Celery Checkers** | `10.60.0.11` | `arena/forcad/checkers/*/checker.py` |
+| **DestructiveFarm** | `10.60.0.20` | `http://127.0.0.1:18888/` (пароль `1234`) |
+| **Tulip (PCAP Analyzer)** | `tulip_internal` | `http://127.0.0.1:13337/` |
+| **Team 1 (OurTeam + ModSecurity WAF)** | `10.60.1.10` | `:13000` (`DNK_news`), `:15000/:15001` (`DNK_web`), `:17000` (`SMP`), `:18180/:18181` (`DNK_blackLine`) |
+| **Team 2 (EnemyTeam, уязвимая)** | `10.60.2.10` | `:23000`, `:25000/:25001`, `:27000`, `:28080/:28081` |
+| **Enemy Bot** | `10.60.2.20` | Атакует `Team 1` (`SMP`) каждые 30 сек |
 
-## Трафик и патчинг
-- Весь трафик на `Team 1` пишется в `ad_arena/pcaps/team1.pcap` через `tcpdump` на шлюзе `ad_t1_gateway`.
-- Исходники сервисов лежат в `ad_arena/services/`. После правки любого сервиса `Team 1` пересобери и перезапусти только его контейнер (например, `docker compose -f ad_arena/docker-compose.yml up -d --build t1-news`).
-- Сплойты против `Team 2` (`10.60.2.10`) кладутся в `ad_arena/sploits/*.py` (без `_` в начале имени).
+## Изоляция образов для патчинга
+Сервисы Team 1 используют отдельные теги образов (`dnk-news-t1:local`, `dnk-smp-t1:local`, `dnk-blackline-app-t1:local`, `dnk-web-backend-t1:local`), поэтому правка кода и `docker compose up -d --build t1-<service>` патчит только `Team 1`, не трогая `Team 2`.
