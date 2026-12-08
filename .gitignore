@@ -5,10 +5,7 @@ __pycache__/
 *.pcapng
 pcaps/*
 !pcaps/.gitkeep
-arena/pcaps/*
-!arena/pcaps/.gitkeep
 farm/server/flags.sqlite
-arena/forcad/docker_volumes/
 *.log
 .DS_Store
 Thumbs.db
