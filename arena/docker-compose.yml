@@ -1,0 +1,514 @@
+services:
+  # ============================================================================
+  # TEAM 1 (OUR VULNBOX - 10.60.1.10)
+  # ============================================================================
+  t1-gateway:
+    image: dnk-gateway:local
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: ad_t1_gateway
+    environment:
+      ENABLE_PCAP: "1"
+      NEWS_HOST: t1-news
+      WEB_FRONT_HOST: t1-web-front
+      WEB_BACK_HOST: t1-web-back
+      SMP_HOST: t1-smp
+      BL_APP_HOST: t1-bl-app
+      BL_WEB_HOST: t1-bl-web
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    volumes:
+      - ./pcaps:/pcaps
+      - ./waf:/etc/nginx/waf:ro
+    ports:
+      - "127.0.0.1:13000:3000"
+      - "127.0.0.1:15000:5000"
+      - "127.0.0.1:15001:5001"
+      - "127.0.0.1:17000:7000"
+      - "127.0.0.1:18180:8080"
+      - "127.0.0.1:18181:8081"
+    depends_on:
+      - t1-news
+      - t1-smp
+      - t1-bl-web
+      - t1-web-front
+    networks:
+      game_net:
+        ipv4_address: 10.60.1.10
+      t1_internal:
+    restart: unless-stopped
+
+  t1-news:
+    image: dnk-news:local
+    build:
+      context: ./services/DNK_news/src
+      dockerfile: Dockerfile
+    container_name: ad_t1_news
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: production
+      PORT: "3000"
+      SECRET_KEY: dnk-super-secret-key-change-in-production-2024
+    volumes:
+      - t1_news_db:/app/instance
+    networks:
+      - t1_internal
+    restart: unless-stopped
+
+  t1-smp:
+    image: dnk-smp:local
+    build:
+      context: ./services/SMP
+      dockerfile: Dockerfile
+    container_name: ad_t1_smp
+    environment:
+      ROCKET_ADDRESS: 0.0.0.0
+      ROCKET_PORT: "7000"
+      ROCKET_LOG_LEVEL: normal
+      TZ: Europe/Moscow
+    volumes:
+      - t1_smp_data:/app/data
+    networks:
+      - t1_internal
+    restart: unless-stopped
+
+  t1-bl-db:
+    image: postgres:16
+    container_name: ad_t1_bl_db
+    env_file:
+      - ./services/DNK_blackLine/.env
+    volumes:
+      - t1_bl_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      t1_internal:
+        aliases:
+          - db
+    restart: unless-stopped
+
+  t1-bl-app:
+    image: dnk-blackline-app:local
+    build:
+      context: ./services/DNK_blackLine/backend
+      dockerfile: Dockerfile
+    container_name: ad_t1_bl_app
+    env_file:
+      - ./services/DNK_blackLine/.env
+    volumes:
+      - ./services/DNK_blackLine/backend/keys:/app/keys
+      - t1_bl_logs:/app/logs
+    depends_on:
+      t1-bl-db:
+        condition: service_healthy
+    networks:
+      t1_internal:
+        aliases:
+          - app
+    restart: unless-stopped
+
+  t1-bl-web:
+    image: dnk-blackline-web:local
+    build:
+      context: ./services/DNK_blackLine/frontend
+      dockerfile: Dockerfile
+    container_name: ad_t1_bl_web
+    depends_on:
+      - t1-bl-app
+    networks:
+      - t1_internal
+    restart: unless-stopped
+
+  t1-web-pg:
+    image: postgres:15-alpine
+    container_name: ad_t1_web_pg
+    environment:
+      POSTGRES_DB: dws_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: dws_password
+    volumes:
+      - t1_web_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      t1_internal:
+        aliases:
+          - postgres
+    restart: unless-stopped
+
+  t1-web-minio:
+    image: coollabsio/minio:latest
+    container_name: ad_t1_web_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - t1_web_minio:/data
+    networks:
+      t1_internal:
+        aliases:
+          - minio
+    restart: unless-stopped
+
+  t1-web-back:
+    image: dnk-web-backend:local
+    build:
+      context: ./services/DNK_web/backend
+      dockerfile: Dockerfile
+    container_name: ad_t1_web_back
+    environment:
+      DATABASE_URL: postgresql://postgres:dws_password@postgres:5432/dws_db
+      JWT_SECRET: your_secret_key_change_in_production
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: "9000"
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: dws-documents
+      NODE_ENV: production
+      PORT: "5001"
+    depends_on:
+      t1-web-pg:
+        condition: service_healthy
+      t1-web-minio:
+        condition: service_started
+    networks:
+      t1_internal:
+        aliases:
+          - backend
+    restart: unless-stopped
+
+  t1-web-front:
+    image: dnk-web-frontend:local
+    build:
+      context: ./services/DNK_web/frontend
+      dockerfile: Dockerfile
+    container_name: ad_t1_web_front
+    environment:
+      REACT_APP_API_URL: http://127.0.0.1:15000/api
+    depends_on:
+      - t1-web-back
+    networks:
+      - t1_internal
+    restart: unless-stopped
+
+  # ============================================================================
+  # TEAM 2 (ENEMY VULNBOX - 10.60.2.10)
+  # ============================================================================
+  t2-gateway:
+    image: dnk-gateway:local
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    container_name: ad_t2_gateway
+    environment:
+      ENABLE_PCAP: "0"
+      NEWS_HOST: t2-news
+      WEB_FRONT_HOST: t2-web-front
+      WEB_BACK_HOST: t2-web-back
+      SMP_HOST: t2-smp
+      BL_APP_HOST: t2-bl-app
+      BL_WEB_HOST: t2-bl-web
+    ports:
+      - "127.0.0.1:23000:3000"
+      - "127.0.0.1:25000:5000"
+      - "127.0.0.1:25001:5001"
+      - "127.0.0.1:27000:7000"
+      - "127.0.0.1:28080:8080"
+      - "127.0.0.1:28081:8081"
+    depends_on:
+      - t2-news
+      - t2-smp
+      - t2-bl-web
+      - t2-web-front
+    networks:
+      game_net:
+        ipv4_address: 10.60.2.10
+      t2_internal:
+    restart: unless-stopped
+
+  t2-news:
+    image: dnk-news:local
+    build:
+      context: ./services/DNK_news/src
+      dockerfile: Dockerfile
+    container_name: ad_t2_news
+    environment:
+      FLASK_APP: app.py
+      FLASK_ENV: production
+      PORT: "3000"
+      SECRET_KEY: dnk-super-secret-key-change-in-production-2024
+    volumes:
+      - t2_news_db:/app/instance
+    networks:
+      - t2_internal
+    restart: unless-stopped
+
+  t2-smp:
+    image: dnk-smp:local
+    build:
+      context: ./services/SMP
+      dockerfile: Dockerfile
+    container_name: ad_t2_smp
+    environment:
+      ROCKET_ADDRESS: 0.0.0.0
+      ROCKET_PORT: "7000"
+      ROCKET_LOG_LEVEL: normal
+      TZ: Europe/Moscow
+    volumes:
+      - t2_smp_data:/app/data
+    networks:
+      - t2_internal
+    restart: unless-stopped
+
+  t2-bl-db:
+    image: postgres:16
+    container_name: ad_t2_bl_db
+    env_file:
+      - ./services/DNK_blackLine/.env
+    volumes:
+      - t2_bl_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      t2_internal:
+        aliases:
+          - db
+    restart: unless-stopped
+
+  t2-bl-app:
+    image: dnk-blackline-app:local
+    build:
+      context: ./services/DNK_blackLine/backend
+      dockerfile: Dockerfile
+    container_name: ad_t2_bl_app
+    env_file:
+      - ./services/DNK_blackLine/.env
+    volumes:
+      - ./services/DNK_blackLine/backend/keys:/app/keys:ro
+      - t2_bl_logs:/app/logs
+    depends_on:
+      t2-bl-db:
+        condition: service_healthy
+    networks:
+      t2_internal:
+        aliases:
+          - app
+    restart: unless-stopped
+
+  t2-bl-web:
+    image: dnk-blackline-web:local
+    build:
+      context: ./services/DNK_blackLine/frontend
+      dockerfile: Dockerfile
+    container_name: ad_t2_bl_web
+    depends_on:
+      - t2-bl-app
+    networks:
+      - t2_internal
+    restart: unless-stopped
+
+  t2-web-pg:
+    image: postgres:15-alpine
+    container_name: ad_t2_web_pg
+    environment:
+      POSTGRES_DB: dws_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: dws_password
+    volumes:
+      - t2_web_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      t2_internal:
+        aliases:
+          - postgres
+    restart: unless-stopped
+
+  t2-web-minio:
+    image: coollabsio/minio:latest
+    container_name: ad_t2_web_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - t2_web_minio:/data
+    networks:
+      t2_internal:
+        aliases:
+          - minio
+    restart: unless-stopped
+
+  t2-web-back:
+    image: dnk-web-backend:local
+    build:
+      context: ./services/DNK_web/backend
+      dockerfile: Dockerfile
+    container_name: ad_t2_web_back
+    environment:
+      DATABASE_URL: postgresql://postgres:dws_password@postgres:5432/dws_db
+      JWT_SECRET: your_secret_key_change_in_production
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: "9000"
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: dws-documents
+      NODE_ENV: production
+      PORT: "5001"
+    depends_on:
+      t2-web-pg:
+        condition: service_healthy
+      t2-web-minio:
+        condition: service_started
+    networks:
+      t2_internal:
+        aliases:
+          - backend
+    restart: unless-stopped
+
+  t2-web-front:
+    image: dnk-web-frontend:local
+    build:
+      context: ./services/DNK_web/frontend
+      dockerfile: Dockerfile
+    container_name: ad_t2_web_front
+    environment:
+      REACT_APP_API_URL: http://127.0.0.1:25000/api
+    depends_on:
+      - t2-web-back
+    networks:
+      - t2_internal
+    restart: unless-stopped
+
+  # ============================================================================
+  # JURY / CHECKERS / SCOREBOARD (10.60.0.10)
+  # ============================================================================
+  jury:
+    image: dnk-jury:local
+    build:
+      context: ./jury
+      dockerfile: Dockerfile
+    container_name: ad_jury
+    environment:
+      TICK_SECONDS: "45"
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:31337:31337"
+    depends_on:
+      - t1-gateway
+      - t2-gateway
+    networks:
+      game_net:
+        ipv4_address: 10.60.0.10
+    restart: unless-stopped
+
+  # ============================================================================
+  # SPLOIT FARM (10.60.0.20)
+  # ============================================================================
+  farm:
+    image: dnk-farm:local
+    build:
+      context: ./farm
+      dockerfile: Dockerfile
+    container_name: ad_farm
+    environment:
+      JURY_URL: http://10.60.0.10:8080/submit
+      TEAM_TOKEN: team1-token
+      TARGETS: "10.60.2.10"
+      FARM_INTERVAL: "30"
+    volumes:
+      - ./sploits:/sploits
+    ports:
+      - "127.0.0.1:18888:8888"
+    depends_on:
+      - jury
+    networks:
+      game_net:
+        ipv4_address: 10.60.0.20
+    restart: unless-stopped
+
+  # ============================================================================
+  # ENEMY ATTACKER BOT (10.60.2.20 -> attacks Team 1 at 10.60.1.10)
+  # ============================================================================
+  enemy-bot:
+    image: dnk-enemy-bot:local
+    build:
+      context: ./enemy_bot
+      dockerfile: Dockerfile
+    container_name: ad_enemy_bot
+    environment:
+      JURY_FLAGS_URL: http://10.60.0.10:8080/flags
+      TEAM_TOKEN: team2-token
+      TARGET: 10.60.1.10
+      INTERVAL: "30"
+    depends_on:
+      - jury
+      - t1-gateway
+    networks:
+      game_net:
+        ipv4_address: 10.60.2.20
+    restart: unless-stopped
+
+  # ============================================================================
+  # TULIP LITE — REAL-TIME PCAP TRAFFIC ANALYZER (10.60.0.30)
+  # ============================================================================
+  tulip:
+    image: dnk-tulip:local
+    build:
+      context: ./tulip
+      dockerfile: Dockerfile
+    container_name: ad_tulip
+    environment:
+      PCAP_PATH: /pcaps/team1.pcap
+      JURY_IP: 10.60.0.10
+      OUR_IP: 10.60.1.10
+    volumes:
+      - ./pcaps:/pcaps:ro
+    ports:
+      - "127.0.0.1:13337:3337"
+    depends_on:
+      - t1-gateway
+    networks:
+      game_net:
+        ipv4_address: 10.60.0.30
+    restart: unless-stopped
+
+volumes:
+  t1_news_db:
+  t1_smp_data:
+  t1_bl_pg:
+  t1_bl_logs:
+  t1_web_pg:
+  t1_web_minio:
+  t2_news_db:
+  t2_smp_data:
+  t2_bl_pg:
+  t2_bl_logs:
+  t2_web_pg:
+  t2_web_minio:
+
+networks:
+  game_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.60.0.0/16
+  t1_internal:
+    driver: bridge
+  t2_internal:
+    driver: bridge

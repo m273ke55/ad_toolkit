@@ -1,7 +1,11 @@
-.env
+/.env
 __pycache__/
 *.py[cod]
+node_modules/
 pcaps/*.pcap
 pcaps/*.pcapng
+arena/pcaps/*.pcap
+arena/pcaps/*.pcapng
+arena/services/DNK_blackLine/backend/logs/*.log
 .DS_Store
 Thumbs.db
